@@ -289,3 +289,41 @@ pub fn derive_capability_sids() -> Result<DeriveCapabilitySidsFromName, String> 
             .to_string()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Registry::RRF_RT_REG_SZ;
+
+    /// `CurrentBuildNumber`, the build that `winver` shows, from a source independent of
+    /// `KUSER_SHARED_DATA`.
+    fn registry_build() -> u32 {
+        let key = wide_nul(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion".as_ref());
+        let name = wide_nul("CurrentBuildNumber".as_ref());
+        let mut value = [0u16; 32];
+        let mut size = size_of_val(&value) as u32;
+        // SAFETY: key and name are NUL-terminated; value is a writable buffer of `size` bytes.
+        let error = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                value.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        assert_eq!(error, 0, "{}", io::Error::from_raw_os_error(error as i32));
+        let end = value.iter().position(|&c| c == 0).unwrap();
+        String::from_utf16(&value[..end]).unwrap().parse().unwrap()
+    }
+
+    /// Guards the read of the shared page: a wrong field or a changed layout gives a build that
+    /// differs from the registry's.
+    #[test]
+    fn shared_page_build_matches_the_registry() {
+        let version = windows_version().unwrap();
+        assert_eq!(version.build, registry_build());
+    }
+}
