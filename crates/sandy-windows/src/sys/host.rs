@@ -7,7 +7,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::OnceLock;
 
-use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+use windows_sys::Wdk::System::SystemServices::KUSER_SHARED_DATA;
 use windows_sys::Win32::Security::PSID;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOBOBJECT_BASIC_UI_RESTRICTIONS,
@@ -15,7 +15,6 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
-use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcess, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROCESS_INFORMATION,
@@ -27,19 +26,29 @@ use super::process::AttributeList;
 use super::util::wide_nul;
 use crate::version::WindowsVersion;
 
-/// The real build number. `GetVersionExW` reports Windows 8 to programs without a
-/// compatibility manifest; `RtlGetVersion` does not.
+/// Where Windows maps `KUSER_SHARED_DATA` into every process (`MM_SHARED_USER_DATA_VA`).
+const SHARED_USER_DATA: usize = 0x7FFE_0000;
+
+/// The real build number, from the page the kernel shares read-only with every process.
+/// `RtlGetVersion` and `GetVersionExW` read the version from the process environment block,
+/// which a compatibility layer rewrites: under `__COMPAT_LAYER=WIN8RTM`, which a parent passes
+/// on to sandy with its environment, both report build 9200 on Windows 11.
 pub fn windows_version() -> Result<WindowsVersion, String> {
-    // SAFETY: the structure is plain data; zero is a valid value for every field.
-    let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
-    info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
-    // SAFETY: info is a writable OSVERSIONINFOW with its size set.
-    let status = unsafe { RtlGetVersion(&mut info) };
-    if status < 0 {
-        return Err(format!("RtlGetVersion failed with {status:#x}"));
+    let shared = std::ptr::with_exposed_provenance::<KUSER_SHARED_DATA>(SHARED_USER_DATA);
+    // SAFETY: Windows maps KUSER_SHARED_DATA at this address into every user-mode process and
+    // never unmaps it; the fields read are plain integers that the kernel writes only at boot.
+    let (major, build) = unsafe {
+        (
+            ptr::read_volatile(&raw const (*shared).NtMajorVersion),
+            ptr::read_volatile(&raw const (*shared).NtBuildNumber),
+        )
+    };
+    // NtBuildNumber exists from Windows 10 on; Rust's standard library needs Windows 10 too.
+    if major < 10 {
+        return Err(format!("Windows reports kernel major version {major}"));
     }
     Ok(WindowsVersion {
-        build: info.dwBuildNumber,
+        build,
         revision: update_revision(),
     })
 }

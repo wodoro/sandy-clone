@@ -1226,6 +1226,32 @@ fn check_and_run_agree_inside_nested_jobs() {
     }
 }
 
+/// A compatibility layer that a parent passes on in `__COMPAT_LAYER` makes Windows report an
+/// older version to sandy's process: build 9200 under `WIN8RTM`. sandy must read the real build,
+/// or it refuses every AppContainer requirement as needing Windows 10 1809.
+#[cfg(windows)]
+#[test]
+fn check_and_run_see_the_real_build_under_a_compatibility_layer() {
+    let fixture = Fixture::new("check-compat");
+    let mut check = vec!["check".to_string()];
+    check.extend(platform_args());
+    let run = run_args(&fixture.access_args(), &[("read", &fixture.arg("ro/file"))]);
+    for args in [&check, &run] {
+        let output = Command::new(sandy_path())
+            .args(args)
+            .env("__COMPAT_LAYER", "WIN8RTM")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{args:?}\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(!stdout.contains("1809"), "{stdout}");
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use std::io::Read;
